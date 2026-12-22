@@ -1,1 +1,103 @@
+name: ZIP to MOD Compiler
 
+on:
+  workflow_dispatch:
+    inputs:
+      java_version:
+        description: "Java version (e.g. 17 or 21)"
+        required: true
+        default: "17"
+        type: choice
+        options:
+          - "17"
+          - "21"
+      gradle_task:
+        description: "Gradle task to run"
+        required: true
+        default: "build"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zip-to-mod-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile Minecraft mod
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check input ZIP
+        shell: bash
+        run: |
+          if [[ ! -f input/project.zip ]]; then
+            echo "::error::Missing input/project.zip. Upload your project ZIP to the input folder first."
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+          cache: gradle
+
+      - name: Safely extract and locate project
+        run: python3 scripts/prepare_project.py input/project.zip workspace
+
+      - name: Compile project
+        shell: bash
+        env:
+          GRADLE_TASK: ${{ inputs.gradle_task }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/workspace"
+          if [[ ! -f ./gradlew ]]; then
+            echo "::error::The project has no Gradle wrapper (gradlew). Add the Gradle wrapper to the ZIP."
+            exit 1
+          fi
+          chmod +x ./gradlew
+          ./gradlew "$GRADLE_TASK" --no-daemon --stacktrace
+
+      - name: Collect JAR files
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p output
+          find workspace -type f -path '*/build/libs/*.jar' \
+            ! -name '*-sources.jar' \
+            ! -name '*-javadoc.jar' \
+            -exec cp {} output/ \;
+          if [[ -z "$(find output -maxdepth 1 -name '*.jar' -print -quit)" ]]; then
+            echo "::error::Gradle finished, but no JAR was found in build/libs."
+            exit 1
+          fi
+          printf 'Generated files:\n'
+          find output -maxdepth 1 -type f -name '*.jar' -printf '%f\n'
+
+      - name: Upload compiled MOD
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Compiled-Minecraft-Mod
+          path: output/*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-diagnostics
+          path: |
+            workspace/**/build/reports/
+            workspace/**/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
