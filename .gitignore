@@ -1,0 +1,6 @@
+workspace/
+output/
+.gradle/
+build/
+*.log
+.DS_Store
